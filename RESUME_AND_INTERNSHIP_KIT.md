@@ -6,14 +6,14 @@
 
 **EDIGA SAI VIKAS**  
 Amaravati, Andhra Pradesh (Open to Remote / Hybrid / On-site)  
-Email: `edigasaivikas@gmail.com` | GitHub: `https://github.com/edigasaivikas-143/skydiver-trade-agent` | LinkedIn: `<your-linkedin-url>`
+Email: `edigasaivikas@gmail.com` | GitHub: `https://github.com/edigasaivikas-143` | LinkedIn: `<your-linkedin-url>`
 
 ### OBJECTIVE
 Motivated 2nd-year B.Tech (CSE) student at SRM University-AP and **Smart India Hackathon (SIH) Internal Round Topper** with foundations in **C, DSA, HTML, CSS, and Python**, seeking a **Software / Python / Web Development / QA Internship** to build real products and learn rapidly on the job.
 
 ### EDUCATION
 **B.Tech in Computer Science & Engineering (2nd Year)**  
-SRM University-AP, Amaravati | *Expected Graduation: 2029*
+SRM University-AP, Amaravati | **CGPA: 7.7 / 10.0** | *Expected Graduation: 2029*
 
 ### TECHNICAL SKILLS
 - **Languages & Core:** C, Python, HTML5, CSS3, Data Structures & Algorithms (DSA)
@@ -22,12 +22,23 @@ SRM University-AP, Amaravati | *Expected Graduation: 2029*
 ### ACHIEVEMENTS
 - **1st Place / Topped SRM University-AP — Smart India Hackathon (SIH) Internal Round:** Selected as top team among university cohorts for problem-solving, rapid prototyping, and technical execution.
 
-### FEATURED PROJECT
-**Skydiver Trade Agent — AI-Assisted Intraday Market Analysis & Execution System**  
-*Built using AI-assisted engineering workflows, Python, FastAPI, WebSockets, SQLite, and Pytest*
-- Designed the end-to-end product requirements, risk rules (`DRY_RUN` isolation, daily loss limits, breakeven trailing stop-loss, kill-switch), and live dashboard UX.
-- Orchestrated integration of real-time market feeds (Zerodha Kite Connect, CoinDCX, Yahoo Finance), RSS news filtering, and a 21-test `pytest` verification suite.
-- Deployed and tested the full system locally under live market conditions, identifying and resolving real-world API, IP-whitelist, and order-precision edge cases.
+### PROJECTS
+1. **Skydiver Trade Agent — Real-Time Intraday Market Analysis & Execution System** (`Python`, `FastAPI`, `Pytest`)  
+   *Repo: `https://github.com/edigasaivikas-143/skydiver-trade-agent`*
+   - Designed end-to-end risk rules (`DRY_RUN` isolation, daily loss limits, net-breakeven trailing stop-loss, kill-switch) and a live dark-mode WebSocket dashboard.
+   - Integrated real-time market feeds (Zerodha Kite Connect, CoinDCX, Yahoo Finance), RSS news catalyst filtering, and a 21-test `pytest` suite.
+
+2. **SIH-SIPIRIT- — Smart India Hackathon (SIH) Project** (`HTML`, `CSS`)  
+   *Repo: `https://github.com/edigasaivikas-143/SIH-SIPIRIT-`*
+   - Core team project that **topped the SRM University-AP SIH Internal Round** among university cohorts.
+
+3. **BATCHZERO — Product Traceability & Recall Management System** (`HTML`, `CSE 213`)  
+   *Repo: `https://github.com/edigasaivikas-143/BATCHZERO-Traceability-System`*
+   - Built a web interface for tracking product batches and managing recall workflows (CSE 213 coursework at SRM University-AP).
+
+4. **Additional Repositories:**  
+   - **AMR Fleet Mission Control** (`https://github.com/edigasaivikas-143/amr-fleet-mission-control`)  
+   - **AETHER Docs** (`https://github.com/edigasaivikas-143/aether-docs`) — Documentation for the AETHER AI Cognitive Operating System.
 
 ---
 
@@ -37,7 +48,7 @@ SRM University-AP, Amaravati | *Expected Graduation: 2029*
 >
 > Hi [Name / Hiring Team],
 >
-> I'm **Ediga Sai Vikas**, a 2nd-year B.Tech (CSE) student at **SRM University-AP** where my team **topped the Smart India Hackathon (SIH) Internal Round**. I have a foundation in **C, DSA, HTML, CSS, and Python**, and I recently built **Skydiver Trade Agent** — a working FastAPI + REST API + `pytest` market-analysis & risk-management app (`https://github.com/edigasaivikas-143/skydiver-trade-agent`).
+> I'm **Ediga Sai Vikas**, a 2nd-year B.Tech (CSE) student at **SRM University-AP** (**CGPA: 7.7/10.0**) where my team **topped the Smart India Hackathon (SIH) Internal Round**. I have a foundation in **C, DSA, HTML, CSS, and Python**, and have built multiple projects including **Skydiver Trade Agent** (FastAPI + WebSocket + `pytest`), **SIH-SIPIRIT-**, and **BATCHZERO** (`https://github.com/edigasaivikas-143`).
 >
 > I'm available immediately for a **Remote** (or Hybrid/On-site) **Software / Python / Web / QA Internship**, learn very fast, and would love to contribute to your team.
 >
