@@ -6,7 +6,7 @@
 
 **EDIGA SAI VIKAS**  
 Amaravati, Andhra Pradesh (Open to Remote / Hybrid / On-site)  
-Email: `edigasaivikas@gmail.com` | GitHub: `https://github.com/<your-username>/skydiver-trade-agent` | LinkedIn: `<your-linkedin-url>`
+Email: `edigasaivikas@gmail.com` | GitHub: `https://github.com/edigasaivikas-143/skydiver-trade-agent` | LinkedIn: `<your-linkedin-url>`
 
 ### OBJECTIVE
 Motivated 2nd-year B.Tech (CSE) student at SRM University-AP and **Smart India Hackathon (SIH) Internal Round Topper** with foundations in **C, DSA, HTML, CSS, and Python**, seeking a **Software / Python / Web Development / QA Internship** to build real products and learn rapidly on the job.
@@ -37,7 +37,7 @@ SRM University-AP, Amaravati | *Expected Graduation: 2029*
 >
 > Hi [Name / Hiring Team],
 >
-> I'm **Ediga Sai Vikas**, a 2nd-year B.Tech (CSE) student at **SRM University-AP** where my team **topped the Smart India Hackathon (SIH) Internal Round**. I have a foundation in **C, DSA, HTML, CSS, and Python**, and I recently built **Skydiver Trade Agent** — a working FastAPI + REST API + `pytest` market-analysis & risk-management app (`https://github.com/<your-username>/skydiver-trade-agent`).
+> I'm **Ediga Sai Vikas**, a 2nd-year B.Tech (CSE) student at **SRM University-AP** where my team **topped the Smart India Hackathon (SIH) Internal Round**. I have a foundation in **C, DSA, HTML, CSS, and Python**, and I recently built **Skydiver Trade Agent** — a working FastAPI + REST API + `pytest` market-analysis & risk-management app (`https://github.com/edigasaivikas-143/skydiver-trade-agent`).
 >
 > I'm available immediately for a **Remote** (or Hybrid/On-site) **Software / Python / Web / QA Internship**, learn very fast, and would love to contribute to your team.
 >
@@ -50,14 +50,14 @@ SRM University-AP, Amaravati | *Expected Graduation: 2029*
 *(A `.gitignore` file has already been created so your `.env` API keys and `logs/` are NEVER uploaded.)*
 
 1. Create a new public repository named `skydiver-trade-agent` on **https://github.com/new**.
-2. Run these commands in PowerShell (replace `<your-username>`):
+2. Run these commands in PowerShell (replace `edigasaivikas-143`):
    ```powershell
    cd C:\Users\ediga\.gemini\antigravity\scratch\skydiver-trade-agent
    git init
    git add .
    git commit -m "Initial commit: Skydiver Trade Agent (FastAPI + WebSocket + NetworkX + Pytest)"
    git branch -M main
-   git remote add origin https://github.com/<your-username>/skydiver-trade-agent.git
+   git remote add origin https://github.com/edigasaivikas-143/skydiver-trade-agent.git
    git push -u origin main
    ```
 
