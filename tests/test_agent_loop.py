@@ -1,0 +1,136 @@
+"""Unit & integration tests for AutonomousAgent buy/SL/target & dynamic factor reactions."""
+
+from agent_loop import AutonomousAgent
+from config import Settings
+from data_feed import SyntheticNSEDataFeed
+from executor import TradeExecutor
+from graph_engine import CorrelationGraphEngine
+from risk import RiskGuard
+
+
+def _setup_agent(tmp_path):
+    s = Settings(
+        DRY_RUN=True,
+        BROKER_PROVIDER="none",
+        INITIAL_CAPITAL=100_000.0,
+        RISK_PER_TRADE_PCT=1.0,
+        ROUND_TRIP_FEE_PCT=0.0,
+        ALLOW_FRACTIONAL_QTY=False,
+        SQLITE_DB_PATH=str(tmp_path / "agent.db"),
+        JSONL_LOG_PATH=str(tmp_path / "agent.jsonl"),
+    )
+    feed = SyntheticNSEDataFeed(seed=42)
+    graph = CorrelationGraphEngine()
+    risk = RiskGuard(
+        capital=100_000.0,
+        risk_per_trade_pct=1.0,
+        round_trip_fee_pct=0.0,
+        allow_fractional_qty=False,
+        enable_eod_square_off=False,
+    )
+    executor = TradeExecutor(app_settings=s)
+    agent = AutonomousAgent(feed, graph, risk, executor)
+    return feed, executor, agent
+
+
+def test_autonomous_agent_buys_and_manages_sl_target(tmp_path):
+    feed, executor, agent = _setup_agent(tmp_path)
+
+    res = agent.run_cycle(min_score=65)
+    assert res["status"] == "ACTIVE"
+    assert len(executor.open_positions) >= 1
+
+    # Re-running on the exact same closed candle must NOT immediately SL-exit
+    first_id = next(iter(executor.open_positions.keys()))
+    pos = executor.open_positions[first_id]
+    agent.run_cycle(min_score=65)
+    assert first_id in executor.open_positions
+
+    # Advance to next closed candle and trigger SL hit
+    feed.step_bar()
+    df = feed._bars[pos.symbol]
+    closed_idx = df[df["is_closed"]].index[-1]
+    if pos.direction == "LONG":
+        df.loc[closed_idx, "low"] = pos.stop_loss - 1.0
+    else:
+        df.loc[closed_idx, "high"] = pos.stop_loss + 1.0
+
+    res2 = agent.run_cycle(min_score=65)
+    assert first_id not in executor.open_positions
+    assert any(
+        t.close_reason == "AUTO_SL_HIT"
+        for t in executor.trade_history
+        if t.trade_id == first_id
+    )
+    assert any("AUTO_SL_HIT" in ev for ev in res2["events"])
+
+
+def test_autonomous_agent_reacts_to_negative_news_and_trailing_sl(tmp_path):
+    feed, executor, agent = _setup_agent(tmp_path)
+    agent.run_cycle(min_score=65)
+    assert len(executor.open_positions) >= 1
+
+    # Pick an open LONG position, advance to next closed bar, and simulate 1R profit
+    long_pos = next((p for p in executor.open_positions.values() if p.direction == "LONG"), None)
+    assert long_pos is not None
+    feed.step_bar()
+    risk_dist = abs(long_pos.target - long_pos.entry_price) / 2.0
+    df = feed._bars[long_pos.symbol]
+    closed_idx = df[df["is_closed"]].index[-1]
+    # Move close up by 1.1R (still below 2R target)
+    df.loc[closed_idx, "close"] = round(long_pos.entry_price + 1.1 * risk_dist, 2)
+    df.loc[closed_idx, "high"] = round(long_pos.entry_price + 1.2 * risk_dist, 2)
+    df.loc[closed_idx, "low"] = round(long_pos.entry_price + 0.5 * risk_dist, 2)
+
+    res_trail = agent.run_cycle(min_score=65)
+    assert long_pos.stop_loss == long_pos.entry_price
+    assert any("TRAIL SL" in ev for ev in res_trail["events"])
+
+    # Now inject breaking NEGATIVE news on that symbol -> agent must immediately exit
+    feed.update_news_catalyst(
+        symbol=long_pos.symbol,
+        headline="Regulatory probe announced",
+        sentiment="NEGATIVE",
+    )
+    res_news = agent.run_cycle(min_score=65)
+    assert long_pos.trade_id not in executor.open_positions
+    assert any(
+        t.close_reason == "NEWS_RISK_EXIT"
+        for t in executor.trade_history
+        if t.trade_id == long_pos.trade_id
+    )
+    assert any("NEWS RISK EXIT" in ev for ev in res_news["events"])
+
+
+def test_autonomous_agent_trails_profit_above_target(tmp_path):
+    feed, executor, agent = _setup_agent(tmp_path)
+    agent.run_cycle(min_score=65)
+    long_pos = next((p for p in executor.open_positions.values() if p.direction == "LONG"), None)
+    assert long_pos is not None
+
+    orig_target = long_pos.target
+    feed.step_bar()
+    df = feed._bars[long_pos.symbol]
+    closed_idx = df[df["is_closed"]].index[-1]
+    # Price hits/exceeds 2R target -> should trail SL above entry and extend target
+    df.loc[closed_idx, "high"] = orig_target + 5.0
+    df.loc[closed_idx, "low"] = long_pos.entry_price + 1.0
+    df.loc[closed_idx, "close"] = orig_target + 2.0
+
+    res_trail = agent.run_cycle(min_score=65)
+    assert long_pos.trade_id in executor.open_positions
+    assert long_pos.stop_loss > long_pos.entry_price
+    assert long_pos.target > orig_target
+    assert any("TRAIL PROFIT" in ev for ev in res_trail["events"])
+
+    # Next bar pulls back to hit the trailed profit SL -> closes with TRAILING_PROFIT_EXIT
+    feed.step_bar()
+    df2 = feed._bars[long_pos.symbol]
+    closed_idx2 = df2[df2["is_closed"]].index[-1]
+    df2.loc[closed_idx2, "low"] = long_pos.stop_loss - 1.0
+    res_exit = agent.run_cycle(min_score=65)
+    assert long_pos.trade_id not in executor.open_positions
+    closed = next(t for t in executor.trade_history if t.trade_id == long_pos.trade_id)
+    assert closed.close_reason == "TRAILING_PROFIT_EXIT"
+    assert closed.realized_pnl > 0
+    assert any("TRAILING_PROFIT_EXIT" in ev for ev in res_exit["events"])

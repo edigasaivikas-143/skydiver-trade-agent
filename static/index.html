@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="valorant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SKYDIVER // Intraday Trade Agent</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Status Bar -->
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-dot"></span>
+        <div>
+          <h1>SKYDIVER <span class="accent-text">TRADE AGENT</span></h1>
+          <p class="subtitle">NSE Intraday Graph-Confluence &amp; Risk Engine</p>
+        </div>
+      </div>
+
+      <div class="status-cluster">
+        <div class="pill">
+          <span class="label">MODE</span>
+          <span id="mode-badge" class="badge badge-dry">DRY_RUN</span>
+        </div>
+        <div class="pill">
+          <span class="label">MARKET</span>
+          <span id="market-status" class="value">--</span>
+        </div>
+        <div class="pill">
+          <span class="label">REALIZED PNL</span>
+          <span id="realized-pnl" class="value">₹0.00</span>
+        </div>
+        <div class="pill">
+          <span class="label">LIVE PNL</span>
+          <span id="unrealized-pnl" class="value">₹0.00</span>
+        </div>
+        <div class="pill">
+          <span class="label">POSITIONS</span>
+          <span id="open-positions" class="value">0 / 2</span>
+        </div>
+        <div class="pill loss-meter-pill">
+          <div class="loss-meter-head">
+            <span class="label">DAILY LOSS</span>
+            <span id="daily-loss-text" class="value">0.00% / 3.0%</span>
+          </div>
+          <div class="meter-track">
+            <div id="daily-loss-bar" class="meter-fill" style="width: 0%"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="actions-cluster">
+        <select id="theme-select" class="theme-select" aria-label="Accent Theme">
+          <option value="valorant">Valorant Crimson / Cyan</option>
+          <option value="minecraft">Minecraft Emerald / Void</option>
+        </select>
+        <button id="auto-agent-btn" class="btn btn-accent" title="Toggle Autonomous Buy/SL/Sell Loop">
+          AUTO AGENT: ON
+        </button>
+        <button id="step-bar-btn" class="btn btn-ghost" title="Advance 5m synthetic candle">
+          +1 Bar
+        </button>
+        <button id="reset-paper-btn" class="btn btn-ghost" title="Clear DRY_RUN paper trades">
+          Reset Paper
+        </button>
+        <button id="resume-btn" class="btn btn-ghost hidden">Resume</button>
+        <button id="kill-switch-btn" class="btn btn-kill">KILL SWITCH</button>
+      </div>
+    </header>
+
+    <!-- Main Grid -->
+    <main class="dashboard-grid">
+      <!-- Live Agent Activity Feed -->
+      <section class="card card-wide">
+        <div class="card-header">
+          <h2>Live Agent Brain &amp; Activity Feed (Real-Time)</h2>
+          <span id="agent-status-pill" class="ws-status">SCANNING</span>
+        </div>
+        <div id="activity-feed-box" class="webhook-output" style="max-height: 120px; color: var(--text-main);">Waiting for first agent cycle...</div>
+      </section>
+
+      <!-- Panel 2: Watchlist & Confluence Table -->
+      <section class="card card-wide">
+        <div class="card-header">
+          <h2>Watchlist &amp; Multi-Factor Confluence</h2>
+          <span id="ws-indicator" class="ws-status">WS: CONNECTING</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Symbol</th>
+                <th>LTP</th>
+                <th>Score</th>
+                <th>Breakdown (C / BV / CS / T / G)</th>
+                <th>Trend</th>
+                <th>Graph Peers</th>
+                <th>Entry</th>
+                <th>SL</th>
+                <th>Target</th>
+                <th>R:R</th>
+              </tr>
+            </thead>
+            <tbody id="watchlist-body"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Panel 3A: Backtest Equity Curve -->
+      <section class="card">
+        <div class="card-header">
+          <h2>Backtest Equity Curve</h2>
+          <button id="run-backtest-btn" class="btn btn-accent btn-sm">Run Backtest</button>
+        </div>
+        <div class="metrics-strip" id="backtest-metrics">
+          <div><span>Net PnL</span><strong id="bt-pnl">--</strong></div>
+          <div><span>Win Rate</span><strong id="bt-wr">--</strong></div>
+          <div><span>Profit Factor</span><strong id="bt-pf">--</strong></div>
+          <div><span>Max DD</span><strong id="bt-dd">--</strong></div>
+          <div><span>Sharpe</span><strong id="bt-sharpe">--</strong></div>
+        </div>
+        <div class="canvas-wrap">
+          <canvas id="equity-canvas" width="640" height="220"></canvas>
+        </div>
+      </section>
+
+      <!-- Panel 4: Manual Webhook Simulator -->
+      <section class="card">
+        <div class="card-header">
+          <h2>Manual Breakout Webhook Simulator</h2>
+          <span class="mono muted">POST /webhook/breakout</span>
+        </div>
+        <form id="webhook-form" class="webhook-form">
+          <div class="form-row">
+            <label>
+              Symbol
+              <select name="symbol" id="wh-symbol">
+                <option value="TCS">TCS</option>
+                <option value="INFY">INFY</option>
+                <option value="HDFCBANK">HDFCBANK</option>
+                <option value="ICICIBANK">ICICIBANK</option>
+                <option value="RELIANCE">RELIANCE</option>
+                <option value="TATAMOTORS">TATAMOTORS</option>
+                <option value="SBIN">SBIN</option>
+                <option value="BAJFINANCE">BAJFINANCE</option>
+              </select>
+            </label>
+            <label>
+              Direction
+              <select name="direction" id="wh-direction">
+                <option value="LONG">LONG</option>
+                <option value="SHORT">SHORT</option>
+              </select>
+            </label>
+          </div>
+          <div class="form-row triple">
+            <label>
+              Resistance (opt)
+              <input type="number" step="0.05" name="resistance" placeholder="Auto R1" />
+            </label>
+            <label>
+              Support (opt)
+              <input type="number" step="0.05" name="support" placeholder="Auto S1" />
+            </label>
+            <label>
+              Target (opt)
+              <input type="number" step="0.05" name="target" placeholder="Auto 2R" />
+            </label>
+          </div>
+          <button type="submit" class="btn btn-accent">Fire Breakout Webhook</button>
+        </form>
+        <div class="form-row" style="margin-top: 4px;">
+          <button id="neg-news-btn" type="button" class="btn btn-ghost">Simulate Negative News</button>
+          <button id="pos-news-btn" type="button" class="btn btn-ghost">Simulate Positive Catalyst</button>
+        </div>
+        <pre id="webhook-output" class="webhook-output">Ready to simulate webhook...</pre>
+      </section>
+
+      <!-- Panel 3B: Live Interactive Trade Log -->
+      <section class="card card-wide">
+        <div class="card-header">
+          <h2>Live Trade Log (SQLite + JSONL)</h2>
+          <span class="muted" id="agent-feed-line">Agent ready...</span>
+          <span class="muted" id="trade-count-label">0 trades</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>Symbol</th>
+                <th>Dir</th>
+                <th>Qty</th>
+                <th>Entry</th>
+                <th>SL</th>
+                <th>Target</th>
+                <th>Score</th>
+                <th>Mode</th>
+                <th>Status</th>
+                <th>PnL</th>
+                <th>Reason / Time</th>
+              </tr>
+            </thead>
+            <tbody id="tradelog-body"></tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
