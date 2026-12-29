@@ -47,6 +47,7 @@ class AutonomousAgent:
         self.last_cycle_events: List[str] = []
         self.activity_log: List[str] = []
         self._entry_bar_ts: Dict[str, str] = {}
+        self._peak_price: Dict[str, float] = {}
         self._rejected_cooldown: Dict[str, datetime] = {}
         self.reject_cooldown_seconds: int = 300
 
@@ -97,6 +98,24 @@ class AutonomousAgent:
             if self._entry_bar_ts.get(trade_id) == bar_ts_str:
                 continue
 
+            # Track real-time High-Water-Mark (HWM) across 8s ticks & closed candle
+            try:
+                live_px = float(self.data_feed.get_ltp(pos.symbol) or close_px)
+            except Exception:
+                live_px = close_px
+            if pos.direction == "LONG":
+                prev_peak = self._peak_price.get(trade_id, pos.entry_price)
+                peak_px = max(prev_peak, live_px, close_px)
+                peak_move = peak_px - pos.entry_price
+                live_pct = ((live_px - pos.entry_price) / pos.entry_price) * 100.0
+            else:
+                prev_peak = self._peak_price.get(trade_id, pos.entry_price)
+                peak_px = min(prev_peak, live_px, close_px)
+                peak_move = pos.entry_price - peak_px
+                live_pct = ((pos.entry_price - live_px) / pos.entry_price) * 100.0
+            self._peak_price[trade_id] = peak_px
+            peak_pct = (peak_move / pos.entry_price) * 100.0 if pos.entry_price > 0 else 0.0
+
             # 1a. Hard SL check first; if Target is reached, trail SL up & extend Target to ride momentum!
             closed_trade = None
             risk_dist = abs(pos.target - pos.entry_price) / 2.0
@@ -137,10 +156,29 @@ class AutonomousAgent:
                     )
 
             if closed_trade is not None:
+                self._peak_price.pop(trade_id, None)
                 events.append(
                     f"AUTO EXIT ({closed_trade.close_reason}) {closed_trade.symbol} "
                     f"@ {closed_trade.exit_price} | PnL: {closed_trade.realized_pnl:+.2f}"
                 )
+                continue
+
+            # 1a-ii. Momentum Giveback Guard: never let a +0.40% winner ride back to red
+            fee_pct_early = self.risk_guard.round_trip_fee_pct
+            if (
+                fee_pct_early <= 0.5
+                and peak_pct >= 0.40
+                and live_pct <= (fee_pct_early + 0.05)
+            ):
+                exited = self.executor.close_position(
+                    trade_id, exit_price=live_px, reason="MOMENTUM_GIVEBACK_EXIT"
+                )
+                if exited:
+                    self._peak_price.pop(trade_id, None)
+                    events.append(
+                        f"MOMENTUM GIVEBACK EXIT {exited.symbol} (peak {peak_pct:+.2f}% -> {live_pct:+.2f}%) "
+                        f"@ {live_px:.2f} | PnL: {exited.realized_pnl:+.2f}"
+                    )
                 continue
 
             # 1b. News / Catalyst Risk Reaction
@@ -202,30 +240,35 @@ class AutonomousAgent:
                     )
                 continue
 
-            # 1e. Stepped Ratcheting Trailing Stop-Loss (full position — never partial-sells, only tightens SL upward)
+            # 1e. Live HWM Stepped Ratcheting Trailing Stop-Loss (full position — never partial-sells)
             if risk_dist > 0:
                 if fee_pct > 0.5:
                     # High-fee crypto tiers
                     tiers = [(1.75, 1.00), (1.25, 0.50), (0.75, 0.0)]
                 else:
                     # NSE intraday tiers: move to net breakeven early, then ratchet profit upward
-                    tiers = [(1.75, 1.25), (1.25, 0.80), (0.80, 0.40), (0.40, 0.0)]
+                    tiers = [(1.75, 1.25), (1.25, 0.80), (0.80, 0.40), (0.35, 0.0)]
 
-                r_multiple = unrealized / risk_dist
+                r_multiple = peak_move / risk_dist
                 locked_r = None
                 for trigger_r, lock_r in tiers:
                     if r_multiple >= trigger_r:
                         locked_r = lock_r
                         break
 
+                # Real-time % trigger fallback for NSE: protects small fast gains even if risk_dist is wide
+                if fee_pct <= 0.5 and locked_r is None and peak_pct >= 0.35:
+                    locked_r = 0.0
+
                 if locked_r is not None:
+                    ref_px = min(live_px, close_px) if pos.direction == "LONG" else max(live_px, close_px)
                     if pos.direction == "LONG":
                         be_px = pos.entry_price * (1.0 + fee_pct / 100.0)
                         candidate_sl = round(
                             be_px if locked_r == 0.0 else max(be_px, pos.entry_price + locked_r * risk_dist),
                             2,
                         )
-                        if candidate_sl > pos.stop_loss and candidate_sl < close_px:
+                        if candidate_sl > pos.stop_loss and candidate_sl < ref_px:
                             pos.stop_loss = candidate_sl
                             self.executor._persist_sqlite(pos)
                             if not self.executor.dry_run and isinstance(self.executor.broker, ZerodhaKiteAdapter):
@@ -238,7 +281,7 @@ class AutonomousAgent:
                             be_px if locked_r == 0.0 else min(be_px, pos.entry_price - locked_r * risk_dist),
                             2,
                         )
-                        if candidate_sl < pos.stop_loss and candidate_sl > close_px:
+                        if candidate_sl < pos.stop_loss and candidate_sl > ref_px:
                             pos.stop_loss = candidate_sl
                             self.executor._persist_sqlite(pos)
                             if not self.executor.dry_run and isinstance(self.executor.broker, ZerodhaKiteAdapter):
@@ -285,12 +328,17 @@ class AutonomousAgent:
                     pivots=entry.pivots,
                     confirming_peers=peer_conf.confirming_peers,
                 )
-                # NSE time-of-day regime filter:
+                # NSE time-of-day & candle quality filter:
                 # - Wait until 09:20 IST so the first live 5m candle closes & settles opening noise
+                # - Require strong candle body (>= 45% of range) to avoid wicky fakeouts
                 # - Require Score 100 during midday chop (12:00-13:15 IST)
                 # - Avoid new entries after 14:55 IST
                 required_score = min_score
                 if not self.risk_guard.allow_fractional_qty and self.risk_guard.enable_eod_square_off:
+                    candle_rng = float(last_bar["high"]) - float(last_bar["low"])
+                    candle_body = abs(float(last_bar["close"]) - float(last_bar["open"]))
+                    if candle_rng > 0 and (candle_body / candle_rng) < 0.45:
+                        continue
                     t_now = now_ist.time()
                     if (
                         datetime.strptime("09:15", "%H:%M").time()

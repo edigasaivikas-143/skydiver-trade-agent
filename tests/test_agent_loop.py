@@ -180,3 +180,37 @@ def test_stepped_ratcheting_trailing_sl_never_loosens(tmp_path):
     expected_r4 = round(long_pos.entry_price + 1.25 * risk_dist, 2)
     assert long_pos.stop_loss == expected_r4
     assert any("+1.25R LOCK" in ev for ev in r4["events"])
+
+
+def test_momentum_giveback_guard_protects_green_trade(tmp_path):
+    feed, executor, agent = _setup_agent(tmp_path)
+    agent.run_cycle(min_score=65)
+    long_pos = next((p for p in executor.open_positions.values() if p.direction == "LONG"), None)
+    assert long_pos is not None
+
+    # Bar 1: spikes up +0.50% (peaks green)
+    feed.step_bar()
+    df = feed._bars[long_pos.symbol]
+    idx1 = df[df["is_closed"]].index[-1]
+    peak_px = round(long_pos.entry_price * 1.005, 2)
+    df.loc[idx1, "close"] = peak_px
+    df.loc[idx1, "high"] = peak_px
+    df.loc[idx1, "low"] = long_pos.entry_price
+    agent.run_cycle(min_score=65)
+    assert long_pos.trade_id in executor.open_positions
+
+    # Bar 2: pulls back to +0.02% -> MOMENTUM_GIVEBACK_EXIT closes green instead of riding red
+    feed.step_bar()
+    df2 = feed._bars[long_pos.symbol]
+    idx2 = df2[df2["is_closed"]].index[-1]
+    pullback_px = round(long_pos.entry_price * 1.0002, 2)
+    df2.loc[idx2, "close"] = pullback_px
+    df2.loc[idx2, "high"] = pullback_px
+    df2.loc[idx2, "low"] = pullback_px
+    feed.get_ltp = lambda sym: pullback_px
+    res = agent.run_cycle(min_score=65)
+    assert long_pos.trade_id not in executor.open_positions
+    closed = next(t for t in executor.trade_history if t.trade_id == long_pos.trade_id)
+    assert closed.close_reason == "MOMENTUM_GIVEBACK_EXIT"
+    assert closed.realized_pnl >= 0
+    assert any("MOMENTUM GIVEBACK EXIT" in ev for ev in res["events"])
