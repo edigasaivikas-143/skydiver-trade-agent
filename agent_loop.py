@@ -285,11 +285,19 @@ class AutonomousAgent:
                     pivots=entry.pivots,
                     confirming_peers=peer_conf.confirming_peers,
                 )
-                # NSE time-of-day regime filter: avoid new entries after 14:55 IST,
-                # and require Score 100 during midday chop (12:00-13:15 IST)
+                # NSE time-of-day regime filter:
+                # - Wait until 09:20 IST so the first live 5m candle closes & settles opening noise
+                # - Require Score 100 during midday chop (12:00-13:15 IST)
+                # - Avoid new entries after 14:55 IST
                 required_score = min_score
                 if not self.risk_guard.allow_fractional_qty and self.risk_guard.enable_eod_square_off:
                     t_now = now_ist.time()
+                    if (
+                        datetime.strptime("09:15", "%H:%M").time()
+                        <= t_now
+                        < datetime.strptime("09:20", "%H:%M").time()
+                    ):
+                        continue
                     if t_now >= datetime.strptime("14:55", "%H:%M").time():
                         continue
                     if (
