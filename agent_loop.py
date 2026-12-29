@@ -47,6 +47,8 @@ class AutonomousAgent:
         self.last_cycle_events: List[str] = []
         self.activity_log: List[str] = []
         self._entry_bar_ts: Dict[str, str] = {}
+        self._rejected_cooldown: Dict[str, datetime] = {}
+        self.reject_cooldown_seconds: int = 300
 
     def run_cycle(self, min_score: int = settings.MIN_CONFLUENCE_SCORE) -> Dict[str, Any]:
         """Execute one full monitor, dynamic risk-reaction, and scan cycle."""
@@ -200,25 +202,49 @@ class AutonomousAgent:
                     )
                 continue
 
-            # 1e. Fee-Adjusted Breakeven Trailing Stop-Loss (at >= 1.0R for NSE, >= 1.5R for high-fee crypto)
-            trail_trigger_r = 1.5 if fee_pct > 0.5 else 1.0
-            if risk_dist > 0 and unrealized >= (trail_trigger_r * risk_dist):
-                if pos.direction == "LONG":
-                    be_sl = round(pos.entry_price * (1.0 + fee_pct / 100.0), 2)
-                    if pos.stop_loss < be_sl:
-                        pos.stop_loss = be_sl
-                        self.executor._persist_sqlite(pos)
-                        if not self.executor.dry_run and isinstance(self.executor.broker, ZerodhaKiteAdapter):
-                            self.executor.broker.modify_sl_order(trade_id, pos.direction, be_sl)
-                        events.append(f"TRAIL SL -> NET BREAKEVEN {pos.symbol} @ {be_sl:.2f}")
+            # 1e. Stepped Ratcheting Trailing Stop-Loss (full position — never partial-sells, only tightens SL upward)
+            if risk_dist > 0:
+                if fee_pct > 0.5:
+                    # High-fee crypto tiers
+                    tiers = [(1.75, 1.00), (1.25, 0.50), (0.75, 0.0)]
                 else:
-                    be_sl = round(pos.entry_price * (1.0 - fee_pct / 100.0), 2)
-                    if pos.stop_loss > be_sl:
-                        pos.stop_loss = be_sl
-                        self.executor._persist_sqlite(pos)
-                        if not self.executor.dry_run and isinstance(self.executor.broker, ZerodhaKiteAdapter):
-                            self.executor.broker.modify_sl_order(trade_id, pos.direction, be_sl)
-                        events.append(f"TRAIL SL -> NET BREAKEVEN {pos.symbol} @ {be_sl:.2f}")
+                    # NSE intraday tiers: move to net breakeven early, then ratchet profit upward
+                    tiers = [(1.75, 1.25), (1.25, 0.80), (0.80, 0.40), (0.40, 0.0)]
+
+                r_multiple = unrealized / risk_dist
+                locked_r = None
+                for trigger_r, lock_r in tiers:
+                    if r_multiple >= trigger_r:
+                        locked_r = lock_r
+                        break
+
+                if locked_r is not None:
+                    if pos.direction == "LONG":
+                        be_px = pos.entry_price * (1.0 + fee_pct / 100.0)
+                        candidate_sl = round(
+                            be_px if locked_r == 0.0 else max(be_px, pos.entry_price + locked_r * risk_dist),
+                            2,
+                        )
+                        if candidate_sl > pos.stop_loss and candidate_sl < close_px:
+                            pos.stop_loss = candidate_sl
+                            self.executor._persist_sqlite(pos)
+                            if not self.executor.dry_run and isinstance(self.executor.broker, ZerodhaKiteAdapter):
+                                self.executor.broker.modify_sl_order(trade_id, pos.direction, candidate_sl)
+                            label = "NET BREAKEVEN" if locked_r == 0.0 else f"+{locked_r:.2f}R LOCK"
+                            events.append(f"TRAIL SL -> {label} {pos.symbol} @ {candidate_sl:.2f}")
+                    else:
+                        be_px = pos.entry_price * (1.0 - fee_pct / 100.0)
+                        candidate_sl = round(
+                            be_px if locked_r == 0.0 else min(be_px, pos.entry_price - locked_r * risk_dist),
+                            2,
+                        )
+                        if candidate_sl < pos.stop_loss and candidate_sl > close_px:
+                            pos.stop_loss = candidate_sl
+                            self.executor._persist_sqlite(pos)
+                            if not self.executor.dry_run and isinstance(self.executor.broker, ZerodhaKiteAdapter):
+                                self.executor.broker.modify_sl_order(trade_id, pos.direction, candidate_sl)
+                            label = "NET BREAKEVEN" if locked_r == 0.0 else f"+{locked_r:.2f}R LOCK"
+                            events.append(f"TRAIL SL -> {label} {pos.symbol} @ {candidate_sl:.2f}")
 
         # 2. Scan watchlist for new autonomous entries if enabled and slots available
         candidates = []
@@ -229,6 +255,9 @@ class AutonomousAgent:
             max_buying_power = self.risk_guard.capital * self.risk_guard.intraday_leverage
             for entry in self.data_feed.get_watchlist():
                 if entry.symbol in open_symbols:
+                    continue
+                cooldown_until = self._rejected_cooldown.get(entry.symbol)
+                if cooldown_until is not None and now_ist < cooldown_until:
                     continue
                 # Capital-aware selection: skip stocks too expensive for current capital * leverage
                 if not self.risk_guard.allow_fractional_qty and entry.base_price > max_buying_power:
@@ -311,7 +340,12 @@ class AutonomousAgent:
                         f"(SL {trade.stop_loss}, TGT {trade.target}, Score {trade.confluence_score})"
                     )
                 except Exception as exc:
-                    events.append(f"ORDER FAILED {conf.symbol} {conf.direction}: {exc}")
+                    self._rejected_cooldown[conf.symbol] = now_ist + timedelta(
+                        seconds=self.reject_cooldown_seconds
+                    )
+                    events.append(
+                        f"ORDER FAILED {conf.symbol} {conf.direction} (cooldown {self.reject_cooldown_seconds}s): {exc}"
+                    )
 
         if not events:
             best_txt = ""

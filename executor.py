@@ -42,6 +42,7 @@ class TradeRecord:
     closed_at: Optional[str] = None
     realized_pnl: float = 0.0
     close_reason: str = ""
+    sl_order_id: str = ""
 
 
 class BrokerAdapter(ABC):
@@ -153,6 +154,38 @@ class ZerodhaKiteAdapter(BrokerAdapter):
         except Exception:
             pass
 
+    def get_order_status(self, order_id: str) -> tuple[str, float, str]:
+        """Return (status, average_price, status_message) for a Kite order."""
+        try:
+            history = self.kite.order_history(order_id=str(order_id))
+            if history:
+                latest = history[-1]
+                return (
+                    str(latest.get("status", "")).upper(),
+                    float(latest.get("average_price") or 0.0),
+                    str(latest.get("status_message") or ""),
+                )
+        except Exception:
+            pass
+        return ("", 0.0, "")
+
+    def cancel_open_sl_orders_for_symbol(self, symbol: str) -> int:
+        """Cancel any TRIGGER PENDING / OPEN SL orders on Kite for `symbol`."""
+        cancelled = 0
+        try:
+            orders = self.kite.orders()
+            for o in orders:
+                if (
+                    str(o.get("tradingsymbol", "")).upper() == symbol.upper()
+                    and str(o.get("status", "")).upper() in ("TRIGGER PENDING", "OPEN")
+                    and str(o.get("order_type", "")).upper() in ("SL", "SL-M")
+                ):
+                    self.cancel_order(str(o["order_id"]))
+                    cancelled += 1
+        except Exception:
+            pass
+        return cancelled
+
     def modify_sl_order(
         self,
         trade_id: str,
@@ -177,7 +210,7 @@ class ZerodhaKiteAdapter(BrokerAdapter):
             )
         except Exception:
             pass
-        self,
+
     def place_sl_order(
         self,
         symbol: str,
@@ -348,10 +381,15 @@ class TradeExecutor:
                     exit_price REAL,
                     closed_at TEXT,
                     realized_pnl REAL DEFAULT 0.0,
-                    close_reason TEXT DEFAULT ''
+                    close_reason TEXT DEFAULT '',
+                    sl_order_id TEXT DEFAULT ''
                 )
                 """
             )
+            # Safe schema migration for existing DBs created before sl_order_id existed
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(trades)").fetchall()}
+            if "sl_order_id" not in cols:
+                conn.execute("ALTER TABLE trades ADD COLUMN sl_order_id TEXT DEFAULT ''")
             conn.commit()
 
     def _load_existing_trades(self) -> None:
@@ -375,10 +413,13 @@ class TradeExecutor:
                 closed_at=row["closed_at"],
                 realized_pnl=row["realized_pnl"],
                 close_reason=row["close_reason"],
+                sl_order_id=row["sl_order_id"] if "sl_order_id" in row.keys() and row["sl_order_id"] else "",
             )
             self.trade_history.append(rec)
             if rec.status == "OPEN":
                 self.open_positions[rec.trade_id] = rec
+                if rec.sl_order_id and isinstance(self.broker, ZerodhaKiteAdapter):
+                    self.broker._sl_orders[rec.trade_id] = rec.sl_order_id
 
     def _persist_sqlite(self, rec: TradeRecord) -> None:
         with sqlite3.connect(self.db_path) as conn:
@@ -387,8 +428,8 @@ class TradeExecutor:
                 INSERT OR REPLACE INTO trades (
                     trade_id, symbol, direction, quantity, entry_price,
                     stop_loss, target, confluence_score, mode, status,
-                    opened_at, exit_price, closed_at, realized_pnl, close_reason
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    opened_at, exit_price, closed_at, realized_pnl, close_reason, sl_order_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     rec.trade_id,
@@ -406,6 +447,7 @@ class TradeExecutor:
                     rec.closed_at,
                     rec.realized_pnl,
                     rec.close_reason,
+                    rec.sl_order_id,
                 ),
             )
             conn.commit()
@@ -443,7 +485,15 @@ class TradeExecutor:
             order_type="MARKET",
             price=entry_price,
         )
+        sl_id = ""
+        actual_entry = entry_price
         if not self.dry_run and isinstance(self.broker, ZerodhaKiteAdapter):
+            # Sync actual fill price & catch async broker rejections before placing SL
+            status, avg_px, msg = self.broker.get_order_status(order_id)
+            if status == "REJECTED":
+                raise RuntimeError(f"Kite order rejected: {msg or 'unknown reason'}")
+            if avg_px > 0:
+                actual_entry = avg_px
             sl_id = self.broker.place_sl_order(
                 symbol=symbol,
                 entry_direction=direction,
@@ -457,13 +507,14 @@ class TradeExecutor:
             symbol=symbol.upper(),
             direction=direction,
             quantity=quantity,
-            entry_price=round(entry_price, 2),
+            entry_price=round(actual_entry, 2),
             stop_loss=round(stop_loss, 2),
             target=round(target, 2),
             confluence_score=confluence_score,
             mode="DRY_RUN" if self.dry_run else "LIVE",
             status="OPEN",
             opened_at=now_str,
+            sl_order_id=sl_id,
         )
         self.open_positions[rec.trade_id] = rec
         self.trade_history.append(rec)
@@ -496,9 +547,11 @@ class TradeExecutor:
                 price=exit_price,
             )
             if isinstance(self.broker, ZerodhaKiteAdapter):
-                sl_id = self.broker._sl_orders.pop(trade_id, None)
+                sl_id = self.broker._sl_orders.pop(trade_id, None) or rec.sl_order_id
                 if sl_id:
                     self.broker.cancel_order(sl_id)
+                # Safety net: clear any leftover pending SL orders for this symbol (e.g. post-restart)
+                self.broker.cancel_open_sl_orders_for_symbol(rec.symbol)
 
         self.open_positions.pop(trade_id, None)
 

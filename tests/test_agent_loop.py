@@ -83,7 +83,7 @@ def test_autonomous_agent_reacts_to_negative_news_and_trailing_sl(tmp_path):
     df.loc[closed_idx, "low"] = round(long_pos.entry_price + 0.5 * risk_dist, 2)
 
     res_trail = agent.run_cycle(min_score=65)
-    assert long_pos.stop_loss == long_pos.entry_price
+    assert long_pos.stop_loss > long_pos.entry_price
     assert any("TRAIL SL" in ev for ev in res_trail["events"])
 
     # Now inject breaking NEGATIVE news on that symbol -> agent must immediately exit
@@ -134,3 +134,49 @@ def test_autonomous_agent_trails_profit_above_target(tmp_path):
     assert closed.close_reason == "TRAILING_PROFIT_EXIT"
     assert closed.realized_pnl > 0
     assert any("TRAILING_PROFIT_EXIT" in ev for ev in res_exit["events"])
+
+
+def test_stepped_ratcheting_trailing_sl_never_loosens(tmp_path):
+    feed, executor, agent = _setup_agent(tmp_path)
+    agent.run_cycle(min_score=65)
+    long_pos = next((p for p in executor.open_positions.values() if p.direction == "LONG"), None)
+    assert long_pos is not None
+
+    risk_dist = abs(long_pos.target - long_pos.entry_price) / 2.0
+
+    def _set_bar(mult_close: float):
+        feed.step_bar()
+        df = feed._bars[long_pos.symbol]
+        idx = df[df["is_closed"]].index[-1]
+        close_px = round(long_pos.entry_price + mult_close * risk_dist, 2)
+        df.loc[idx, "close"] = close_px
+        df.loc[idx, "high"] = round(close_px + 0.05 * risk_dist, 2)
+        df.loc[idx, "low"] = round(long_pos.entry_price + max(0.0, mult_close - 0.1) * risk_dist, 2)
+        return agent.run_cycle(min_score=65)
+
+    # +0.45R -> NET BREAKEVEN
+    r1 = _set_bar(0.45)
+    assert long_pos.stop_loss == round(long_pos.entry_price, 2)
+    assert any("NET BREAKEVEN" in ev for ev in r1["events"])
+
+    # +0.85R -> +0.40R LOCK
+    r2 = _set_bar(0.85)
+    expected_r2 = round(long_pos.entry_price + 0.40 * risk_dist, 2)
+    assert long_pos.stop_loss == expected_r2
+    assert any("+0.40R LOCK" in ev for ev in r2["events"])
+
+    # +1.30R -> +0.80R LOCK
+    r3 = _set_bar(1.30)
+    expected_r3 = round(long_pos.entry_price + 0.80 * risk_dist, 2)
+    assert long_pos.stop_loss == expected_r3
+    assert any("+0.80R LOCK" in ev for ev in r3["events"])
+
+    # Slight pullback to +0.95R (still above locked +0.80R SL) -> SL must NEVER move down
+    _set_bar(0.95)
+    assert long_pos.stop_loss == expected_r3
+
+    # +1.80R -> +1.25R LOCK
+    r4 = _set_bar(1.80)
+    expected_r4 = round(long_pos.entry_price + 1.25 * risk_dist, 2)
+    assert long_pos.stop_loss == expected_r4
+    assert any("+1.25R LOCK" in ev for ev in r4["events"])

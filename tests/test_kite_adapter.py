@@ -134,3 +134,66 @@ def test_runtime_selects_kite_only_when_live_allowed(tmp_path):
     rt_safe = AgentRuntime(app_settings=incomplete_settings, kite_client=mock_kite)
     assert rt_safe.executor.dry_run is True
     assert isinstance(rt_safe.executor.broker, PaperBrokerAdapter)
+
+
+def test_kite_persists_sl_id_syncs_fill_price_and_blocks_rejected_order(tmp_path):
+    class RichMockKiteClient(MockKiteClient):
+        def __init__(self) -> None:
+            self.placed = []
+            self.cancelled = []
+            self.force_reject = False
+
+        def place_order(self, **kwargs):
+            self.placed.append(kwargs)
+            return f"KITE-{len(self.placed)}"
+
+        def order_history(self, order_id):
+            if self.force_reject:
+                return [{"order_id": order_id, "status": "REJECTED", "average_price": 0.0, "status_message": "Insufficient funds"}]
+            return [{"order_id": order_id, "status": "COMPLETE", "average_price": 158.44, "status_message": ""}]
+
+        def orders(self):
+            return [
+                {"order_id": "ORPHAN-99", "tradingsymbol": "TATASTEEL", "status": "TRIGGER PENDING", "order_type": "SL"}
+            ]
+
+        def cancel_order(self, variety, order_id):
+            self.cancelled.append(order_id)
+            return order_id
+
+    mock_kite = RichMockKiteClient()
+    s = Settings(
+        DRY_RUN=False,
+        BROKER_PROVIDER="kite",
+        KITE_API_KEY="k",
+        KITE_API_SECRET="s",
+        KITE_ACCESS_TOKEN="t",
+        SQLITE_DB_PATH=str(tmp_path / "persist.db"),
+        JSONL_LOG_PATH=str(tmp_path / "persist.jsonl"),
+    )
+
+    broker1 = ZerodhaKiteAdapter("k", "t", kite_client=mock_kite)
+    ex1 = TradeExecutor(app_settings=s, broker=broker1)
+    # Signal price 158.16, actual fill average_price 158.44
+    rec = ex1.execute_entry("TATASTEEL", "LONG", 14, 158.16, 156.25, 161.96, 90)
+    assert rec.entry_price == 158.44
+    assert rec.sl_order_id == "KITE-2"
+
+    # Simulate server restart: brand-new broker & executor reloading from SQLite
+    broker2 = ZerodhaKiteAdapter("k", "t", kite_client=mock_kite)
+    ex2 = TradeExecutor(app_settings=s, broker=broker2)
+    assert broker2._sl_orders[rec.trade_id] == "KITE-2"
+
+    # Closing after restart cancels both persisted SL and any orphan pending SL on Kite
+    ex2.close_position(rec.trade_id, exit_price=159.0, reason="MANUAL_CLOSE")
+    assert "KITE-2" in mock_kite.cancelled
+    assert "ORPHAN-99" in mock_kite.cancelled
+
+    # Async broker REJECTED must raise and NOT leave a phantom open position
+    mock_kite.force_reject = True
+    try:
+        ex2.execute_entry("NTPC", "SHORT", 7, 319.0, 323.0, 311.0, 85)
+        assert False, "Expected RuntimeError for rejected order"
+    except RuntimeError as exc:
+        assert "Insufficient funds" in str(exc)
+    assert len(ex2.open_positions) == 0
