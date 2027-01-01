@@ -4,6 +4,8 @@
     marketStatus: document.getElementById("market-status"),
     realizedPnl: document.getElementById("realized-pnl"),
     unrealizedPnl: document.getElementById("unrealized-pnl"),
+    netPnl: document.getElementById("net-pnl"),
+    netPnlPill: document.getElementById("net-pnl-pill"),
     openPositions: document.getElementById("open-positions"),
     dailyLossText: document.getElementById("daily-loss-text"),
     dailyLossBar: document.getElementById("daily-loss-bar"),
@@ -107,6 +109,17 @@
       const upnl = Number(state.unrealized_pnl || 0);
       els.unrealizedPnl.textContent = fmtMoney(upnl);
       els.unrealizedPnl.className = `value ${upnl >= 0 ? "pnl-pos" : "pnl-neg"}`;
+    }
+
+    if (els.netPnl) {
+      const net = Number(state.net_pnl_after_tax ?? state.total_pnl ?? 0);
+      const gross = Number(state.total_pnl || 0);
+      const fees = Number(state.estimated_charges || 0);
+      els.netPnl.textContent = fmtMoney(net);
+      els.netPnl.className = `value ${net >= 0 ? "pnl-pos" : "pnl-neg"}`;
+      if (els.netPnlPill) {
+        els.netPnlPill.title = `Gross: ${fmtMoney(gross)} | Est. Tax & Brokerage: -₹${fees.toFixed(2)} | Net: ${fmtMoney(net)}`;
+      }
     }
 
     els.openPositions.textContent = `${state.open_positions_count} / ${state.max_open_positions}`;

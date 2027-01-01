@@ -255,6 +255,32 @@ class AgentRuntime:
 
         total_unrealized = round(total_unrealized, 2)
         open_upnl_map = {item["trade_id"]: item["unrealized_pnl"] for item in open_list}
+        open_px_map = {item["trade_id"]: item["current_price"] for item in open_list}
+
+        # Estimate Zerodha intraday equity charges (brokerage + STT + exchange + SEBI + stamp + GST)
+        est_charges = 0.0
+        for t in self.executor.trade_history:
+            exit_px = (
+                float(t.exit_price)
+                if t.status == "CLOSED" and t.exit_price is not None
+                else float(open_px_map.get(t.trade_id, t.entry_price))
+            )
+            buy_px = t.entry_price if t.direction == "LONG" else exit_px
+            sell_px = exit_px if t.direction == "LONG" else t.entry_price
+            buy_val = buy_px * t.quantity
+            sell_val = sell_px * t.quantity
+            turnover = buy_val + sell_val
+            brk = min(20.0, 0.0003 * buy_val) + min(20.0, 0.0003 * sell_val)
+            stt = 0.00025 * sell_val
+            exch = 0.0000297 * turnover
+            sebi = 0.000001 * turnover
+            stamp = 0.00003 * buy_val
+            gst = 0.18 * (brk + exch + sebi)
+            est_charges += brk + stt + exch + sebi + stamp + gst
+        est_charges = round(est_charges, 2)
+        gross_total = round(realized + total_unrealized, 2)
+        net_after_tax = round(gross_total - est_charges, 2)
+
         history_list = []
         for t in reversed(self.executor.trade_history[-50:]):
             d = asdict(t)
@@ -274,7 +300,9 @@ class AgentRuntime:
             "capital": self.risk_guard.capital,
             "realized_pnl": realized,
             "unrealized_pnl": total_unrealized,
-            "total_pnl": round(realized + total_unrealized, 2),
+            "total_pnl": gross_total,
+            "estimated_charges": est_charges,
+            "net_pnl_after_tax": net_after_tax,
             "daily_loss_used_pct": self.risk_guard.daily_loss_used_pct(realized),
             "max_daily_loss_pct": self.risk_guard.max_daily_loss_pct,
             "max_open_positions": self.risk_guard.max_open_positions,
