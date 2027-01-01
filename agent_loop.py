@@ -256,14 +256,29 @@ class AutonomousAgent:
                         locked_r = lock_r
                         break
 
-                # Dynamic Peak-Retention Lock (NSE): once peak gain >= 0.30%, lock 85% of peak profit
-                # (90% once peak gain >= 0.80%) — e.g. +₹100 peak locks ~₹90 base profit!
+                # Trend-Adaptive Hybrid Peak-Retention Lock (NSE):
+                # - Strong aligned trend + no peer divergence -> give 25% pullback room (75% lock; 85% >= +1.2%)
+                #   so normal dips (₹100 -> ₹95 -> ₹130) don't shake out winners early.
+                # - Weakening/CHOP trend, opposing candle, or peer divergence -> snap tight to 90% of peak profit!
+                trend_aligned = (
+                    (pos.direction == "LONG" and trend == "UP")
+                    or (pos.direction == "SHORT" and trend == "DOWN")
+                )
+                peers_weak = (not same_peers.confirmed) and len(opp_peers.confirming_peers) >= 1
+                candle_opposing = (
+                    (pos.direction == "LONG" and float(last["close"]) < float(last["open"]))
+                    or (pos.direction == "SHORT" and float(last["close"]) > float(last["open"]))
+                )
+                momentum_fading = (not trend_aligned) or peers_weak or candle_opposing
+
                 retention_ratio = 0.0
-                if fee_pct <= 0.5:
-                    if peak_pct >= 0.80:
+                if fee_pct <= 0.5 and peak_pct >= 0.30:
+                    if momentum_fading:
                         retention_ratio = 0.90
-                    elif peak_pct >= 0.30:
+                    elif peak_pct >= 1.20:
                         retention_ratio = 0.85
+                    else:
+                        retention_ratio = 0.75
 
                 if locked_r is not None or retention_ratio > 0.0:
                     ref_px = min(live_px, close_px) if pos.direction == "LONG" else max(live_px, close_px)
