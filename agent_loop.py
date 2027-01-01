@@ -240,7 +240,7 @@ class AutonomousAgent:
                     )
                 continue
 
-            # 1e. Live HWM Stepped Ratcheting Trailing Stop-Loss (full position — never partial-sells)
+            # 1e. Live HWM Stepped + 85%/90% Peak-Retention Trailing Stop-Loss (full position — never partial-sells)
             if risk_dist > 0:
                 if fee_pct > 0.5:
                     # High-fee crypto tiers
@@ -256,37 +256,56 @@ class AutonomousAgent:
                         locked_r = lock_r
                         break
 
-                # Real-time % trigger fallback for NSE: protects small fast gains even if risk_dist is wide
-                if fee_pct <= 0.5 and locked_r is None and peak_pct >= 0.35:
-                    locked_r = 0.0
+                # Dynamic Peak-Retention Lock (NSE): once peak gain >= 0.30%, lock 85% of peak profit
+                # (90% once peak gain >= 0.80%) — e.g. +₹100 peak locks ~₹90 base profit!
+                retention_ratio = 0.0
+                if fee_pct <= 0.5:
+                    if peak_pct >= 0.80:
+                        retention_ratio = 0.90
+                    elif peak_pct >= 0.30:
+                        retention_ratio = 0.85
 
-                if locked_r is not None:
+                if locked_r is not None or retention_ratio > 0.0:
                     ref_px = min(live_px, close_px) if pos.direction == "LONG" else max(live_px, close_px)
                     if pos.direction == "LONG":
                         be_px = pos.entry_price * (1.0 + fee_pct / 100.0)
-                        candidate_sl = round(
-                            be_px if locked_r == 0.0 else max(be_px, pos.entry_price + locked_r * risk_dist),
-                            2,
-                        )
+                        candidates_sl = [be_px]
+                        if locked_r is not None and locked_r > 0.0:
+                            candidates_sl.append(pos.entry_price + locked_r * risk_dist)
+                        if retention_ratio > 0.0:
+                            candidates_sl.append(pos.entry_price + retention_ratio * peak_move)
+                        candidate_sl = round(max(candidates_sl), 2)
                         if candidate_sl > pos.stop_loss and candidate_sl < ref_px:
                             pos.stop_loss = candidate_sl
                             self.executor._persist_sqlite(pos)
                             if not self.executor.dry_run and isinstance(self.executor.broker, ZerodhaKiteAdapter):
                                 self.executor.broker.modify_sl_order(trade_id, pos.direction, candidate_sl)
-                            label = "NET BREAKEVEN" if locked_r == 0.0 else f"+{locked_r:.2f}R LOCK"
+                            if retention_ratio > 0.0:
+                                label = f"LOCK {int(retention_ratio * 100)}% PEAK"
+                            elif locked_r == 0.0:
+                                label = "NET BREAKEVEN"
+                            else:
+                                label = f"+{locked_r:.2f}R LOCK"
                             events.append(f"TRAIL SL -> {label} {pos.symbol} @ {candidate_sl:.2f}")
                     else:
                         be_px = pos.entry_price * (1.0 - fee_pct / 100.0)
-                        candidate_sl = round(
-                            be_px if locked_r == 0.0 else min(be_px, pos.entry_price - locked_r * risk_dist),
-                            2,
-                        )
+                        candidates_sl = [be_px]
+                        if locked_r is not None and locked_r > 0.0:
+                            candidates_sl.append(pos.entry_price - locked_r * risk_dist)
+                        if retention_ratio > 0.0:
+                            candidates_sl.append(pos.entry_price - retention_ratio * peak_move)
+                        candidate_sl = round(min(candidates_sl), 2)
                         if candidate_sl < pos.stop_loss and candidate_sl > ref_px:
                             pos.stop_loss = candidate_sl
                             self.executor._persist_sqlite(pos)
                             if not self.executor.dry_run and isinstance(self.executor.broker, ZerodhaKiteAdapter):
                                 self.executor.broker.modify_sl_order(trade_id, pos.direction, candidate_sl)
-                            label = "NET BREAKEVEN" if locked_r == 0.0 else f"+{locked_r:.2f}R LOCK"
+                            if retention_ratio > 0.0:
+                                label = f"LOCK {int(retention_ratio * 100)}% PEAK"
+                            elif locked_r == 0.0:
+                                label = "NET BREAKEVEN"
+                            else:
+                                label = f"+{locked_r:.2f}R LOCK"
                             events.append(f"TRAIL SL -> {label} {pos.symbol} @ {candidate_sl:.2f}")
 
         # 2. Scan watchlist for new autonomous entries if enabled and slots available

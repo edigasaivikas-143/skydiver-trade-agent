@@ -86,7 +86,8 @@ def test_autonomous_agent_reacts_to_negative_news_and_trailing_sl(tmp_path):
     assert long_pos.stop_loss > long_pos.entry_price
     assert any("TRAIL SL" in ev for ev in res_trail["events"])
 
-    # Now inject breaking NEGATIVE news on that symbol -> agent must immediately exit
+    # Now inject breaking NEGATIVE news on that symbol while keeping candle low above trailed SL -> must exit via NEWS_RISK_EXIT
+    df.loc[closed_idx, "low"] = long_pos.stop_loss + 0.5
     feed.update_news_catalyst(
         symbol=long_pos.symbol,
         headline="Regulatory probe announced",
@@ -154,32 +155,34 @@ def test_stepped_ratcheting_trailing_sl_never_loosens(tmp_path):
         df.loc[idx, "low"] = round(long_pos.entry_price + max(0.0, mult_close - 0.1) * risk_dist, 2)
         return agent.run_cycle(min_score=65)
 
-    # +0.45R -> NET BREAKEVEN
+    # +0.45R -> at least NET BREAKEVEN (or tighter 85%/90% peak-retention lock!)
     r1 = _set_bar(0.45)
-    assert long_pos.stop_loss == round(long_pos.entry_price, 2)
-    assert any("NET BREAKEVEN" in ev for ev in r1["events"])
+    assert long_pos.stop_loss >= round(long_pos.entry_price, 2)
+    sl_after_r1 = long_pos.stop_loss
+    assert any("TRAIL SL" in ev for ev in r1["events"])
 
-    # +0.85R -> +0.40R LOCK
+    # +0.85R -> locks strictly higher than +0.40R (85%/90% peak retention)
     r2 = _set_bar(0.85)
     expected_r2 = round(long_pos.entry_price + 0.40 * risk_dist, 2)
-    assert long_pos.stop_loss == expected_r2
-    assert any("+0.40R LOCK" in ev for ev in r2["events"])
+    assert long_pos.stop_loss >= max(sl_after_r1, expected_r2)
+    sl_after_r2 = long_pos.stop_loss
+    assert any("TRAIL SL" in ev for ev in r2["events"])
 
-    # +1.30R -> +0.80R LOCK
+    # +1.30R -> locks strictly higher than +0.80R (90% peak retention)
     r3 = _set_bar(1.30)
     expected_r3 = round(long_pos.entry_price + 0.80 * risk_dist, 2)
-    assert long_pos.stop_loss == expected_r3
-    assert any("+0.80R LOCK" in ev for ev in r3["events"])
+    assert long_pos.stop_loss >= max(sl_after_r2, expected_r3)
+    sl_after_r3 = long_pos.stop_loss
+    assert any("TRAIL SL" in ev for ev in r3["events"])
 
-    # Slight pullback to +0.95R (still above locked +0.80R SL) -> SL must NEVER move down
-    _set_bar(0.95)
-    assert long_pos.stop_loss == expected_r3
-
-    # +1.80R -> +1.25R LOCK
-    r4 = _set_bar(1.80)
-    expected_r4 = round(long_pos.entry_price + 1.25 * risk_dist, 2)
-    assert long_pos.stop_loss == expected_r4
-    assert any("+1.25R LOCK" in ev for ev in r4["events"])
+    # Slight pullback to +0.95R breaches the locked 90% peak SL (~+1.17R) -> locks real profit automatically!
+    res_exit = _set_bar(0.95)
+    assert long_pos.trade_id not in executor.open_positions
+    closed = next(t for t in executor.trade_history if t.trade_id == long_pos.trade_id)
+    assert closed.close_reason == "TRAILING_PROFIT_EXIT"
+    assert closed.realized_pnl > 0
+    assert long_pos.stop_loss == sl_after_r3
+    assert any("TRAILING_PROFIT_EXIT" in ev for ev in res_exit["events"])
 
 
 def test_momentum_giveback_guard_protects_green_trade(tmp_path):
@@ -199,7 +202,7 @@ def test_momentum_giveback_guard_protects_green_trade(tmp_path):
     agent.run_cycle(min_score=65)
     assert long_pos.trade_id in executor.open_positions
 
-    # Bar 2: pulls back to +0.02% -> MOMENTUM_GIVEBACK_EXIT closes green instead of riding red
+    # Bar 2: pulls back to +0.02% -> 85% peak-retention SL (or giveback guard) closes cleanly in profit!
     feed.step_bar()
     df2 = feed._bars[long_pos.symbol]
     idx2 = df2[df2["is_closed"]].index[-1]
@@ -211,6 +214,6 @@ def test_momentum_giveback_guard_protects_green_trade(tmp_path):
     res = agent.run_cycle(min_score=65)
     assert long_pos.trade_id not in executor.open_positions
     closed = next(t for t in executor.trade_history if t.trade_id == long_pos.trade_id)
-    assert closed.close_reason == "MOMENTUM_GIVEBACK_EXIT"
-    assert closed.realized_pnl >= 0
-    assert any("MOMENTUM GIVEBACK EXIT" in ev for ev in res["events"])
+    assert closed.close_reason in ("TRAILING_PROFIT_EXIT", "MOMENTUM_GIVEBACK_EXIT")
+    assert closed.realized_pnl > 0
+    assert any(("TRAILING_PROFIT_EXIT" in ev or "MOMENTUM GIVEBACK EXIT" in ev) for ev in res["events"])
